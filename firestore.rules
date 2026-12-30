@@ -1,0 +1,743 @@
+rules_version = '2';
+
+// Phase 2 Checkpoint 2 security rules (NOT deployed without explicit user approval).
+// Enforces verified-email authentication, strict tenant isolation, atomic owner
+// farm bootstrap, and deny-by-default for all unknown collections and operations.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isVerified() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isSelf(uid) {
+      return isVerified() && request.auth.uid == uid;
+    }
+
+    function validString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function memberPath(farmId, uid) {
+      return /databases/$(database)/documents/farms/$(farmId)/members/$(uid);
+    }
+
+    function farmPath(farmId) {
+      return /databases/$(database)/documents/farms/$(farmId);
+    }
+
+    function isActiveMember(farmId) {
+      return isVerified()
+        && exists(memberPath(farmId, request.auth.uid))
+        && get(memberPath(farmId, request.auth.uid)).data.status == 'active';
+    }
+
+    function isOwner(farmId) {
+      return isActiveMember(farmId)
+        && get(memberPath(farmId, request.auth.uid)).data.role == 'owner'
+        && get(farmPath(farmId)).data.ownerUid == request.auth.uid;
+    }
+
+    function canManage(farmId) {
+      return isActiveMember(farmId)
+        && get(memberPath(farmId, request.auth.uid)).data.role in ['owner', 'manager'];
+    }
+
+    function animalPath(farmId, animalId) {
+      return /databases/$(database)/documents/farms/$(farmId)/animals/$(animalId);
+    }
+
+    function animalTagPath(farmId, normalizedTag) {
+      return /databases/$(database)/documents/farms/$(farmId)/animalTags/$(normalizedTag);
+    }
+
+    function milkRecordPath(farmId, recordId) {
+      return /databases/$(database)/documents/farms/$(farmId)/milkRecords/$(recordId);
+    }
+
+    function feedItemPath(farmId, itemId) {
+      return /databases/$(database)/documents/farms/$(farmId)/feedItems/$(itemId);
+    }
+
+    function feedItemNamePath(farmId, normalizedName) {
+      return /databases/$(database)/documents/farms/$(farmId)/feedItemNames/$(normalizedName);
+    }
+
+    function feedTxPath(farmId, txId) {
+      return /databases/$(database)/documents/farms/$(farmId)/feedTransactions/$(txId);
+    }
+
+    function validFeedItemFields(data) {
+      return data.keys().hasOnly([
+          'name',
+          'normalizedName',
+          'category',
+          'customCategory',
+          'feedType',
+          'unit',
+          'currentStockMilli',
+          'minStockThresholdMilli',
+          'unitPurchaseCostMinor',
+          'supplier',
+          'notes',
+          'status',
+          'lastTransactionId',
+          'schemaVersion',
+          'createdBy',
+          'createdAt',
+          'updatedBy',
+          'updatedAt'
+        ])
+        && validString(data.name, 1, 80)
+        && validString(data.normalizedName, 1, 80)
+        && data.category in [
+          'green_fodder',
+          'dry_fodder',
+          'silage',
+          'concentrate',
+          'wanda',
+          'mineral_mixture',
+          'custom'
+        ]
+        && (!('customCategory' in data)
+            || (data.category == 'custom' && validString(data.customCategory, 1, 60)))
+        && validString(data.feedType, 1, 60)
+        && data.unit in ['kg', 'g', 'litres', 'bags', 'bales', 'tons']
+        && data.currentStockMilli is int
+        && data.currentStockMilli >= 0
+        && data.currentStockMilli <= 1000000000
+        && data.minStockThresholdMilli is int
+        && data.minStockThresholdMilli >= 0
+        && data.minStockThresholdMilli <= 1000000000
+        && data.unitPurchaseCostMinor is int
+        && data.unitPurchaseCostMinor >= 0
+        && (!('supplier' in data) || validString(data.supplier, 1, 100))
+        && (!('notes' in data) || validString(data.notes, 1, 300))
+        && data.status in ['active', 'archived']
+        && (!('lastTransactionId' in data) || validString(data.lastTransactionId, 1, 128))
+        && data.schemaVersion == 1;
+    }
+
+    function validFeedTxFields(data) {
+      return data.keys().hasOnly([
+          'type',
+          'feedItemId',
+          'feedItemName',
+          'feedCategory',
+          'unit',
+          'localDate',
+          'quantityDeltaMilli',
+          'quantityAbsMilli',
+          'stockBeforeMilli',
+          'stockAfterMilli',
+          'unitPriceMinor',
+          'totalPriceMinor',
+          'paidAmountMinor',
+          'outstandingAmountMinor',
+          'paymentMethod',
+          'financeCategory',
+          'supplier',
+          'feedingSession',
+          'animalId',
+          'animalTag',
+          'targetGroup',
+          'adjustmentType',
+          'reason',
+          'notes',
+          'schemaVersion',
+          'createdBy',
+          'createdAt'
+        ])
+        && data.type in ['purchase', 'consumption', 'adjustment']
+        && validString(data.feedItemId, 1, 128)
+        && validString(data.feedItemName, 1, 80)
+        && data.feedCategory in [
+          'green_fodder',
+          'dry_fodder',
+          'silage',
+          'concentrate',
+          'wanda',
+          'mineral_mixture',
+          'custom'
+        ]
+        && data.unit in ['kg', 'g', 'litres', 'bags', 'bales', 'tons']
+        && validString(data.localDate, 10, 10)
+        && data.quantityDeltaMilli is int
+        && data.quantityDeltaMilli != 0
+        && data.quantityAbsMilli is int
+        && data.quantityAbsMilli > 0
+        && data.quantityAbsMilli <= 1000000000
+        && (data.quantityDeltaMilli == data.quantityAbsMilli
+            || data.quantityDeltaMilli == -data.quantityAbsMilli)
+        && data.stockBeforeMilli is int
+        && data.stockBeforeMilli >= 0
+        && data.stockAfterMilli is int
+        && data.stockAfterMilli >= 0
+        && data.stockAfterMilli <= 1000000000
+        && data.stockAfterMilli == data.stockBeforeMilli + data.quantityDeltaMilli
+        && (!('notes' in data) || validString(data.notes, 1, 300))
+        && data.schemaVersion == 1;
+    }
+
+    function canRecordMilk(farmId) {
+      return isActiveMember(farmId)
+        && get(memberPath(farmId, request.auth.uid)).data.role in ['owner', 'manager', 'staff'];
+    }
+
+    function validMilkFields(data) {
+      return data.keys().hasOnly([
+          'animalId',
+          'animalTag',
+          'animalSpecies',
+          'localDate',
+          'session',
+          'volumeMl',
+          'milkingTime',
+          'notes',
+          'status',
+          'schemaVersion',
+          'createdBy',
+          'createdAt',
+          'updatedBy',
+          'updatedAt',
+          'deletedBy',
+          'deletedAt'
+        ])
+        && validString(data.animalId, 1, 128)
+        && validString(data.animalTag, 1, 40)
+        && data.animalSpecies in ['cow', 'buffalo', 'goat', 'sheep', 'camel', 'other']
+        && validString(data.localDate, 10, 10)
+        && data.session in ['morning', 'evening', 'other']
+        && data.volumeMl is int
+        && data.volumeMl > 0
+        && data.volumeMl <= 200000
+        && (!('milkingTime' in data) || validString(data.milkingTime, 5, 5))
+        && (!('notes' in data) || validString(data.notes, 1, 300))
+        && data.status in ['active', 'deleted']
+        && data.schemaVersion == 1;
+    }
+
+    function validAnimalFields(data) {
+      return data.keys().hasOnly([
+          'tag',
+          'normalizedTag',
+          'name',
+          'normalizedName',
+          'species',
+          'customSpecies',
+          'sex',
+          'breed',
+          'herdStall',
+          'dateOfBirth',
+          'origin',
+          'purchaseDate',
+          'purchasePriceMinor',
+          'paidAmountMinor',
+          'outstandingAmountMinor',
+          'healthStatus',
+          'reproductiveStatus',
+          'lactationNumber',
+          'milkTeeth',
+          'sireInfo',
+          'damInfo',
+          'notes',
+          'lifecycleStatus',
+          'schemaVersion',
+          'createdBy',
+          'createdAt',
+          'updatedBy',
+          'updatedAt'
+        ])
+        && validString(data.tag, 1, 40)
+        && validString(data.normalizedTag, 1, 40)
+        && (!('name' in data) || validString(data.name, 1, 80))
+        && (!('normalizedName' in data) || validString(data.normalizedName, 1, 80))
+        && data.species in ['cow', 'buffalo', 'goat', 'sheep', 'camel', 'other']
+        && (!('customSpecies' in data)
+            || (data.species == 'other' && validString(data.customSpecies, 1, 60)))
+        && data.sex in ['male', 'female']
+        && validString(data.breed, 1, 80)
+        && (!('herdStall' in data) || validString(data.herdStall, 1, 80))
+        && (!('dateOfBirth' in data) || validString(data.dateOfBirth, 10, 10))
+        && data.origin in ['purchased', 'born_on_farm']
+        && (!('purchaseDate' in data)
+            || (data.origin == 'purchased'
+                && validString(data.purchaseDate, 10, 10)
+                && (!('dateOfBirth' in data) || data.purchaseDate >= data.dateOfBirth)))
+        && (!('purchasePriceMinor' in data)
+            || (data.origin == 'purchased'
+                && data.purchasePriceMinor is int
+                && data.purchasePriceMinor >= 0))
+        && (!('paidAmountMinor' in data)
+            || (data.origin == 'purchased'
+                && data.paidAmountMinor is int
+                && data.paidAmountMinor >= 0
+                && (!('purchasePriceMinor' in data)
+                    || data.paidAmountMinor <= data.purchasePriceMinor)))
+        && (!('outstandingAmountMinor' in data)
+            || (data.origin == 'purchased'
+                && 'purchasePriceMinor' in data
+                && data.outstandingAmountMinor is int
+                && data.outstandingAmountMinor >= 0
+                && data.outstandingAmountMinor ==
+                    data.purchasePriceMinor -
+                      (('paidAmountMinor' in data) ? data.paidAmountMinor : 0)))
+        && data.healthStatus in ['healthy', 'sick', 'recovering', 'quarantine']
+        && (!('reproductiveStatus' in data)
+            || (data.sex == 'female'
+                && data.reproductiveStatus in ['open', 'served', 'pregnant', 'dry', 'fresh', 'calved', 'aborted']))
+        && (!('lactationNumber' in data)
+            || (data.sex == 'female'
+                && data.lactationNumber is int
+                && data.lactationNumber >= 0
+                && data.lactationNumber <= 30))
+        && (!('milkTeeth' in data) || validString(data.milkTeeth, 1, 60))
+        && (!('sireInfo' in data) || validString(data.sireInfo, 1, 100))
+        && (!('damInfo' in data) || validString(data.damInfo, 1, 100))
+        && (!('notes' in data) || validString(data.notes, 1, 500))
+        && data.lifecycleStatus in ['active', 'sold', 'deceased', 'archived']
+        && data.schemaVersion == 1;
+    }
+
+    // Private per-user profile (navigation preferences only; never grants farm access).
+    match /users/{uid} {
+      allow read: if isSelf(uid);
+
+      allow create, update: if isSelf(uid)
+        && request.resource.data.keys().hasOnly([
+          'displayName',
+          'activeFarmId',
+          'locale',
+          'createdAt',
+          'updatedAt'
+        ])
+        && (!('displayName' in request.resource.data)
+            || validString(request.resource.data.displayName, 1, 100))
+        && (!('activeFarmId' in request.resource.data)
+            || validString(request.resource.data.activeFarmId, 1, 128))
+        && (!('locale' in request.resource.data)
+            || validString(request.resource.data.locale, 2, 20))
+        && request.resource.data.updatedAt == request.time;
+
+      allow delete: if false;
+
+      // Navigation hint only; authoritative access always checks farms/{farmId}/members/{uid}.
+      match /farmLinks/{farmId} {
+        allow read: if isSelf(uid);
+
+        allow create, update: if isSelf(uid)
+          && request.resource.data.keys().hasOnly([
+            'farmId',
+            'displayName',
+            'cityDistrict',
+            'createdAt',
+            'updatedAt'
+          ])
+          && request.resource.data.farmId == farmId
+          && validString(request.resource.data.displayName, 1, 100)
+          && validString(request.resource.data.cityDistrict, 1, 100)
+          && request.resource.data.updatedAt == request.time
+          && existsAfter(memberPath(farmId, uid))
+          && getAfter(memberPath(farmId, uid)).data.status == 'active';
+
+        allow delete: if isSelf(uid);
+      }
+    }
+
+    // Tenant root: each farm is strictly scoped to its active members.
+    match /farms/{farmId} {
+      allow read: if isActiveMember(farmId);
+
+      allow create: if isVerified()
+        && !exists(farmPath(farmId))
+        && request.resource.data.keys().hasOnly([
+          'name',
+          'ownerUid',
+          'ownerName',
+          'cityDistrict',
+          'speciesKept',
+          'estimatedAnimalCount',
+          'milkDisplayUnit',
+          'currency',
+          'timezone',
+          'status',
+          'schemaVersion',
+          'createdBy',
+          'createdAt',
+          'updatedBy',
+          'updatedAt'
+        ])
+        && validString(request.resource.data.name, 1, 100)
+        && request.resource.data.ownerUid == request.auth.uid
+        && validString(request.resource.data.ownerName, 1, 100)
+        && validString(request.resource.data.cityDistrict, 1, 100)
+        && (!('speciesKept' in request.resource.data)
+            || request.resource.data.speciesKept in ['cows', 'buffaloes', 'both'])
+        && (!('estimatedAnimalCount' in request.resource.data)
+            || (request.resource.data.estimatedAnimalCount is int
+                && request.resource.data.estimatedAnimalCount >= 0
+                && request.resource.data.estimatedAnimalCount <= 100000))
+        && request.resource.data.milkDisplayUnit in ['Litres', 'Kg', 'Gallons']
+        && validString(request.resource.data.currency, 3, 5)
+        && validString(request.resource.data.timezone, 1, 64)
+        && request.resource.data.status == 'active'
+        && request.resource.data.schemaVersion == 1
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && existsAfter(memberPath(farmId, request.auth.uid))
+        && getAfter(memberPath(farmId, request.auth.uid)).data.role == 'owner'
+        && getAfter(memberPath(farmId, request.auth.uid)).data.status == 'active';
+
+      allow update: if isOwner(farmId)
+        && request.resource.data.ownerUid == resource.data.ownerUid
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.schemaVersion == resource.data.schemaVersion
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.updatedAt == request.time;
+
+      allow delete: if false;
+
+      // Authoritative membership subcollection.
+      match /members/{memberUid} {
+        allow read: if isVerified()
+          && (request.auth.uid == memberUid || isActiveMember(farmId));
+
+        // Self-owner creation is allowed ONLY as part of atomic new-farm bootstrap.
+        allow create: if isVerified()
+          && request.auth.uid == memberUid
+          && !exists(farmPath(farmId))
+          && request.resource.data.keys().hasOnly([
+            'uid',
+            'role',
+            'status',
+            'joinedAt',
+            'createdAt',
+            'updatedAt'
+          ])
+          && request.resource.data.uid == memberUid
+          && request.resource.data.role == 'owner'
+          && request.resource.data.status == 'active'
+          && request.resource.data.joinedAt == request.time
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time
+          && existsAfter(farmPath(farmId))
+          && getAfter(farmPath(farmId)).data.ownerUid == request.auth.uid;
+
+        allow update, delete: if false;
+      }
+
+      // Farm-scoped livestock records (Phase 4 complete — NOT deployed until approved).
+      match /animals/{animalId} {
+        allow read: if isActiveMember(farmId);
+
+        allow create: if canManage(farmId)
+          && !exists(animalPath(farmId, animalId))
+          && validAnimalFields(request.resource.data)
+          && request.resource.data.lifecycleStatus == 'active'
+          && request.resource.data.createdBy == request.auth.uid
+          && request.resource.data.updatedBy == request.auth.uid
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time
+          // Atomic uniqueness reservation check: tag doc must not exist before and must link back to this animal.
+          && !exists(animalTagPath(farmId, request.resource.data.normalizedTag))
+          && existsAfter(animalTagPath(farmId, request.resource.data.normalizedTag))
+          && getAfter(animalTagPath(farmId, request.resource.data.normalizedTag)).data.animalId == animalId;
+
+        allow update: if canManage(farmId)
+          && validAnimalFields(request.resource.data)
+          && request.resource.data.createdBy == resource.data.createdBy
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.schemaVersion == resource.data.schemaVersion
+          && request.resource.data.updatedBy == request.auth.uid
+          && request.resource.data.updatedAt == request.time
+          && (
+            request.resource.data.normalizedTag == resource.data.normalizedTag
+            || (
+              !exists(animalTagPath(farmId, request.resource.data.normalizedTag))
+              && existsAfter(animalTagPath(farmId, request.resource.data.normalizedTag))
+              && getAfter(animalTagPath(farmId, request.resource.data.normalizedTag)).data.animalId == animalId
+              && !existsAfter(animalTagPath(farmId, resource.data.normalizedTag))
+            )
+          );
+
+        allow delete: if false;
+
+        // Append-only animal history timeline (no client modification or deletion).
+        match /history/{eventId} {
+          allow read: if isActiveMember(farmId);
+
+          allow create: if canManage(farmId)
+            && existsAfter(animalPath(farmId, animalId))
+            && request.resource.data.keys().hasOnly([
+              'eventType',
+              'description',
+              'oldValues',
+              'newValues',
+              'actorUid',
+              'occurredAt'
+            ])
+            && request.resource.data.eventType in [
+              'registered',
+              'tag_changed',
+              'species_breed_changed',
+              'stall_changed',
+              'health_status_changed',
+              'reproductive_status_changed',
+              'purchase_updated',
+              'lifecycle_changed',
+              'profile_updated'
+            ]
+            && validString(request.resource.data.description, 1, 300)
+            && request.resource.data.oldValues is map
+            && request.resource.data.newValues is map
+            && request.resource.data.actorUid == request.auth.uid
+            && request.resource.data.occurredAt == request.time;
+
+          allow update, delete: if false;
+        }
+      }
+
+      // Atomic per-farm unique tag reservation index.
+      match /animalTags/{normalizedTag} {
+        allow read: if isActiveMember(farmId);
+
+        allow create: if canManage(farmId)
+          && !exists(animalTagPath(farmId, normalizedTag))
+          && request.resource.data.keys().hasOnly([
+            'animalId',
+            'tag',
+            'normalizedTag',
+            'createdBy',
+            'createdAt'
+          ])
+          && validString(request.resource.data.animalId, 1, 128)
+          && validString(request.resource.data.tag, 1, 40)
+          && request.resource.data.normalizedTag == normalizedTag
+          && request.resource.data.createdBy == request.auth.uid
+          && request.resource.data.createdAt == request.time
+          && existsAfter(animalPath(farmId, request.resource.data.animalId))
+          && getAfter(animalPath(farmId, request.resource.data.animalId)).data.normalizedTag == normalizedTag;
+
+        allow update: if false;
+
+        // Only removable atomically when the referenced animal renames its tag.
+        allow delete: if canManage(farmId)
+          && exists(animalPath(farmId, resource.data.animalId))
+          && existsAfter(animalPath(farmId, resource.data.animalId))
+          && getAfter(animalPath(farmId, resource.data.animalId)).data.normalizedTag != normalizedTag;
+      }
+
+      // Farm-scoped milk production records (Phase 5 — NOT deployed until approved).
+      match /milkRecords/{recordId} {
+        allow read: if isActiveMember(farmId);
+
+        allow create: if canRecordMilk(farmId)
+          && !exists(milkRecordPath(farmId, recordId))
+          && validMilkFields(request.resource.data)
+          && request.resource.data.status == 'active'
+          && !('deletedBy' in request.resource.data)
+          && !('deletedAt' in request.resource.data)
+          && exists(animalPath(farmId, request.resource.data.animalId))
+          && get(animalPath(farmId, request.resource.data.animalId)).data.lifecycleStatus == 'active'
+          && get(animalPath(farmId, request.resource.data.animalId)).data.sex == 'female'
+          && request.resource.data.createdBy == request.auth.uid
+          && request.resource.data.updatedBy == request.auth.uid
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time;
+
+        allow update: if canManage(farmId)
+          && resource.data.status == 'active'
+          && validMilkFields(request.resource.data)
+          && request.resource.data.createdBy == resource.data.createdBy
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.schemaVersion == resource.data.schemaVersion
+          && request.resource.data.updatedBy == request.auth.uid
+          && request.resource.data.updatedAt == request.time
+          && (
+            (
+              request.resource.data.status == 'active'
+              && !('deletedBy' in request.resource.data)
+              && !('deletedAt' in request.resource.data)
+              && exists(animalPath(farmId, request.resource.data.animalId))
+              && get(animalPath(farmId, request.resource.data.animalId)).data.sex == 'female'
+            )
+            || (
+              request.resource.data.status == 'deleted'
+              && request.resource.data.deletedBy == request.auth.uid
+              && request.resource.data.deletedAt == request.time
+              && request.resource.data.animalId == resource.data.animalId
+              && request.resource.data.volumeMl == resource.data.volumeMl
+              && request.resource.data.localDate == resource.data.localDate
+            )
+          );
+
+        allow delete: if false;
+      }
+
+      // Farm-scoped Feed Management (Phase 6 — Farm Owner only; NOT deployed until approved).
+      match /feedItems/{itemId} {
+        allow read: if isOwner(farmId);
+
+        allow create: if isOwner(farmId)
+          && !exists(feedItemPath(farmId, itemId))
+          && validFeedItemFields(request.resource.data)
+          && request.resource.data.status == 'active'
+          && request.resource.data.createdBy == request.auth.uid
+          && request.resource.data.updatedBy == request.auth.uid
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time
+          && !exists(feedItemNamePath(farmId, request.resource.data.normalizedName))
+          && existsAfter(feedItemNamePath(farmId, request.resource.data.normalizedName))
+          && getAfter(feedItemNamePath(farmId, request.resource.data.normalizedName)).data.feedItemId == itemId
+          && (
+            (request.resource.data.currentStockMilli == 0 && !('lastTransactionId' in request.resource.data))
+            || (
+              request.resource.data.currentStockMilli > 0
+              && 'lastTransactionId' in request.resource.data
+              && !exists(feedTxPath(farmId, request.resource.data.lastTransactionId))
+              && existsAfter(feedTxPath(farmId, request.resource.data.lastTransactionId))
+              && getAfter(feedTxPath(farmId, request.resource.data.lastTransactionId)).data.feedItemId == itemId
+              && getAfter(feedTxPath(farmId, request.resource.data.lastTransactionId)).data.stockBeforeMilli == 0
+              && getAfter(feedTxPath(farmId, request.resource.data.lastTransactionId)).data.stockAfterMilli == request.resource.data.currentStockMilli
+            )
+          );
+
+        allow update: if isOwner(farmId)
+          && validFeedItemFields(request.resource.data)
+          && request.resource.data.createdBy == resource.data.createdBy
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.schemaVersion == resource.data.schemaVersion
+          && request.resource.data.updatedBy == request.auth.uid
+          && request.resource.data.updatedAt == request.time
+          // Stock quantity cannot be silently overwritten: any change requires a brand-new atomic transaction record.
+          && (
+            request.resource.data.currentStockMilli == resource.data.currentStockMilli
+            || (
+              resource.data.status == 'active'
+              && request.resource.data.status == 'active'
+              && 'lastTransactionId' in request.resource.data
+              && (!('lastTransactionId' in resource.data)
+                  || request.resource.data.lastTransactionId != resource.data.lastTransactionId)
+              && !exists(feedTxPath(farmId, request.resource.data.lastTransactionId))
+              && existsAfter(feedTxPath(farmId, request.resource.data.lastTransactionId))
+              && getAfter(feedTxPath(farmId, request.resource.data.lastTransactionId)).data.feedItemId == itemId
+              && getAfter(feedTxPath(farmId, request.resource.data.lastTransactionId)).data.stockBeforeMilli == resource.data.currentStockMilli
+              && getAfter(feedTxPath(farmId, request.resource.data.lastTransactionId)).data.stockAfterMilli == request.resource.data.currentStockMilli
+            )
+          )
+          // Active item name uniqueness: keep reservation, atomically rename, or release on archive.
+          && (
+            (request.resource.data.status == 'active'
+                && request.resource.data.normalizedName == resource.data.normalizedName)
+            || (
+              request.resource.data.status == 'active'
+              && request.resource.data.normalizedName != resource.data.normalizedName
+              && !exists(feedItemNamePath(farmId, request.resource.data.normalizedName))
+              && existsAfter(feedItemNamePath(farmId, request.resource.data.normalizedName))
+              && getAfter(feedItemNamePath(farmId, request.resource.data.normalizedName)).data.feedItemId == itemId
+              && !existsAfter(feedItemNamePath(farmId, resource.data.normalizedName))
+            )
+            || (
+              request.resource.data.status == 'archived'
+              && resource.data.status == 'active'
+              && request.resource.data.currentStockMilli == resource.data.currentStockMilli
+              && !existsAfter(feedItemNamePath(farmId, resource.data.normalizedName))
+            )
+          );
+
+        allow delete: if false;
+      }
+
+      // Atomic per-farm unique active feed item name reservation index.
+      match /feedItemNames/{normalizedName} {
+        allow read: if isOwner(farmId);
+
+        allow create: if isOwner(farmId)
+          && !exists(feedItemNamePath(farmId, normalizedName))
+          && request.resource.data.keys().hasOnly([
+            'feedItemId',
+            'name',
+            'normalizedName',
+            'createdBy',
+            'createdAt'
+          ])
+          && validString(request.resource.data.feedItemId, 1, 128)
+          && validString(request.resource.data.name, 1, 80)
+          && request.resource.data.normalizedName == normalizedName
+          && request.resource.data.createdBy == request.auth.uid
+          && request.resource.data.createdAt == request.time
+          && existsAfter(feedItemPath(farmId, request.resource.data.feedItemId))
+          && getAfter(feedItemPath(farmId, request.resource.data.feedItemId)).data.normalizedName == normalizedName
+          && getAfter(feedItemPath(farmId, request.resource.data.feedItemId)).data.status == 'active';
+
+        allow update: if false;
+
+        allow delete: if isOwner(farmId)
+          && exists(feedItemPath(farmId, resource.data.feedItemId))
+          && existsAfter(feedItemPath(farmId, resource.data.feedItemId))
+          && (
+            getAfter(feedItemPath(farmId, resource.data.feedItemId)).data.normalizedName != normalizedName
+            || getAfter(feedItemPath(farmId, resource.data.feedItemId)).data.status == 'archived'
+          );
+      }
+
+      // Immutable append-only feed stock movement & purchase ledger.
+      match /feedTransactions/{txId} {
+        allow read: if isOwner(farmId);
+
+        allow create: if isOwner(farmId)
+          && !exists(feedTxPath(farmId, txId))
+          && validFeedTxFields(request.resource.data)
+          && request.resource.data.createdBy == request.auth.uid
+          && request.resource.data.createdAt == request.time
+          // Must match the atomic update on the parent feed item.
+          && existsAfter(feedItemPath(farmId, request.resource.data.feedItemId))
+          && getAfter(feedItemPath(farmId, request.resource.data.feedItemId)).data.lastTransactionId == txId
+          && getAfter(feedItemPath(farmId, request.resource.data.feedItemId)).data.currentStockMilli == request.resource.data.stockAfterMilli
+          && (
+            (
+              request.resource.data.type == 'purchase'
+              && request.resource.data.quantityDeltaMilli > 0
+              && request.resource.data.unitPriceMinor is int
+              && request.resource.data.unitPriceMinor >= 0
+              && request.resource.data.totalPriceMinor is int
+              && request.resource.data.totalPriceMinor >= 0
+              && request.resource.data.paidAmountMinor is int
+              && request.resource.data.paidAmountMinor >= 0
+              && request.resource.data.paidAmountMinor <= request.resource.data.totalPriceMinor
+              && request.resource.data.outstandingAmountMinor is int
+              && request.resource.data.outstandingAmountMinor ==
+                  request.resource.data.totalPriceMinor - request.resource.data.paidAmountMinor
+              && request.resource.data.paymentMethod in ['cash', 'bank_transfer', 'mobile_wallet', 'credit', 'other']
+              && request.resource.data.financeCategory == 'feed_purchase'
+              && (!('supplier' in request.resource.data) || validString(request.resource.data.supplier, 1, 100))
+            )
+            || (
+              request.resource.data.type == 'consumption'
+              && request.resource.data.quantityDeltaMilli < 0
+              && request.resource.data.feedingSession in ['morning', 'afternoon', 'evening', 'other']
+              && (!('animalId' in request.resource.data)
+                  || (validString(request.resource.data.animalId, 1, 128)
+                      && exists(animalPath(farmId, request.resource.data.animalId))))
+              && (!('animalTag' in request.resource.data) || validString(request.resource.data.animalTag, 1, 40))
+              && (!('targetGroup' in request.resource.data) || validString(request.resource.data.targetGroup, 1, 80))
+            )
+            || (
+              request.resource.data.type == 'adjustment'
+              && request.resource.data.adjustmentType in ['opening_stock', 'correction', 'wastage', 'spoilage', 'other']
+              && validString(request.resource.data.reason, 3, 200)
+            )
+          );
+
+        allow update, delete: if false;
+      }
+    }
+
+    // Deny all other paths by default.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

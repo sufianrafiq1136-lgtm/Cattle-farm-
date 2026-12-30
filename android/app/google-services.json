@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "524695709969",
+    "project_id": "cattlefarm-3132",
+    "storage_bucket": "cattlefarm-3132.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:524695709969:android:776d3c127c114fc2acc4b0",
+        "android_client_info": {
+          "package_name": "com.example.cattle_farm"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "524695709969-g0i6aglu8h5ecc5padvuf2c04remnu3e.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.example.cattle_farm",
+            "certificate_hash": "6fd9ea2a25328b19e92d7f2f2ce43b22247898c1"
+          }
+        },
+        {
+          "client_id": "524695709969-hre076jvke91cjcma4vnrlp1ili7cm81.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBPrWbz5CcDqmBLUT9jRmqitRKGSaYG4vs"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "524695709969-hre076jvke91cjcma4vnrlp1ili7cm81.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
